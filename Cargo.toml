@@ -4,3 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+unicode-segmentation = "1.13.3"
+unicode-width = "0.2.3"
