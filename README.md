@@ -14,6 +14,8 @@ in a GUI app: click to place the cursor, drag to select, `Ctrl+C`/`Ctrl+V` to co
           │ src/main.rs              │
           │ src/mention/matcher.rs   │
           └──────────────────────────┘
+
+ ↑↓ select · Enter/Tab insert · Esc close
 ```
 
 ## Features
@@ -42,7 +44,7 @@ in a GUI app: click to place the cursor, drag to select, `Ctrl+C`/`Ctrl+V` to co
 - A Rust toolchain (Rust 1.88 or newer) to build it.
 
 zprompt_field is developed and tested on macOS. It should also build on Linux, but this hasn't
-been tested. The on-screen help bar is in Vietnamese.
+been tested.
 
 ## Install
 

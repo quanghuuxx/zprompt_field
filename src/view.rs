@@ -10,8 +10,8 @@ use crate::app::App;
 use crate::editor::layout::{TAB_WIDTH, grapheme_width};
 use crate::syntax::{TokenKind, highlight};
 
-const HELP: &str = " Enter xác nhận · Shift+Enter xuống dòng · Esc huỷ · @ file · Tab gợi ý";
-const HELP_POPUP: &str = " ↑↓ chọn · Enter/Tab chèn · Esc đóng";
+const HELP: &str = " Enter submit · Shift+Enter newline · Esc cancel · @ file · Tab suggest";
+const HELP_POPUP: &str = " ↑↓ select · Enter/Tab insert · Esc close";
 const MIN_WIDTH: u16 = 10;
 const MIN_HEIGHT: u16 = 3;
 
@@ -188,7 +188,7 @@ mod tests {
         let l = lines(&t);
         assert!(l[1].contains("src/app.rs"), "{l:?}");
         assert!(l[2].contains("src/main.rs"), "{l:?}");
-        assert!(l[5].starts_with(" ↑↓ chọn"));
+        assert!(l[5].starts_with(" ↑↓ select"));
         assert_eq!(t.backend().buffer()[(5, 1)].bg, Color::Blue); // mục đầu đang chọn
     }
 
