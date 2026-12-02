@@ -2,6 +2,7 @@ mod app;
 mod clipboard;
 mod editor;
 mod input;
+mod mention;
 mod view;
 
 use std::io::{self, stdout};
@@ -27,6 +28,7 @@ use ratatui::crossterm::terminal::{
 use app::{App, Outcome};
 use clipboard::SystemClipboard;
 use input::Input;
+use mention::index::CwdIndex;
 
 const USAGE: &str = "\
 usage: zprompt_field <file>
@@ -87,12 +89,17 @@ fn edit(text: String) -> io::Result<(Outcome, String)> {
 
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
     let size = terminal.size()?;
-    let mut app = App::new(text, Box::new(SystemClipboard::new()), size.width, size.height);
+    let index = Box::new(CwdIndex::new(env::current_dir()?));
+    let clipboard = Box::new(SystemClipboard::new());
+    let mut app = App::new(text, clipboard, index, size.width, size.height);
     let mut input = Input::default();
 
     loop {
         terminal.draw(|f| view::render(&app, f))?;
-        if !event::poll(Duration::from_millis(250))? {
+        // Đang quét cwd thì thức dậy thường hơn để popup cập nhật kết quả.
+        let timeout = if app.is_scanning() { 30 } else { 250 };
+        if !event::poll(Duration::from_millis(timeout))? {
+            app.tick();
             if terminated.load(Ordering::Relaxed) {
                 return Ok((Outcome::Cancel, String::new()));
             }
