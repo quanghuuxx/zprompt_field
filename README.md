@@ -54,7 +54,7 @@ been tested.
 Build and install the binary into `~/.cargo/bin`:
 
 ```sh
-git clone <repository-url> zprompt_field
+git clone https://github.com/quanghuuxx/zprompt_field.git
 cargo install --path zprompt_field
 ```
 
