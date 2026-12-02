@@ -141,7 +141,15 @@ Lỗi được in ra stderr *sau khi* đã khôi phục terminal.
 - Layout/hit-test tính trên văn bản + ghost để con trỏ luôn khớp màn hình.
 - Lệnh của phiên đang mở chỉ có khi bật `INC_APPEND_HISTORY` (hoặc `SHARE_HISTORY`).
 
+## Tô màu cú pháp
+
+- Lexer port từ `termine_core/src/lexer.rs` (termine), offset theo byte: tầng cấu trúc
+  (word, chuỗi, biến, toán tử...) rồi phân loại theo vị trí (command, subcommand, flag, path,
+  url, string, operator, variable, plain). Bỏ phần trạng thái mở/đóng của Enter thông minh.
+- Bảng màu truecolor giống `kDefaultTokenColors` của termine; `plain` dùng màu chữ mặc định.
+- Vùng chọn vẫn đảo màu trên nền màu token; ghost text không tô màu (chỉ mờ).
+
 ## Ngoài phạm vi v1
 
-Tô màu cú pháp, số dòng, menu chuột phải, kéo thả vùng chọn, giữ vị trí con trỏ của zsh,
+Số dòng, menu chuột phải, kéo thả vùng chọn, giữ vị trí con trỏ của zsh,
 file cấu hình.

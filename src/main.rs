@@ -4,6 +4,7 @@ mod editor;
 mod input;
 mod mention;
 mod suggest;
+mod syntax;
 mod view;
 
 use std::io::{self, stdout};
