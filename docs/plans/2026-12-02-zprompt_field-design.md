@@ -137,7 +137,7 @@ Lỗi được in ra stderr *sau khi* đã khôi phục terminal.
   (dòng kết thúc bằng `\`), giải mã metafy (byte `0x83` + byte kế XOR `0x20`).
 - Gợi ý = phần còn thiếu của lệnh mới nhất bắt đầu bằng toàn bộ văn bản đang gõ; chỉ hiện khi
   con trỏ ở cuối, không chọn gì, không có popup `@`. Hiển thị mờ sau con trỏ.
-- `→` hoặc `End` ở cuối văn bản nhận gợi ý (một bước undo).
+- `→`, `End` hoặc `Tab` nhận gợi ý (một bước undo). Không có gợi ý thì `Tab` chèn ký tự tab.
 - Layout/hit-test tính trên văn bản + ghost để con trỏ luôn khớp màn hình.
 - Lệnh của phiên đang mở chỉ có khi bật `INC_APPEND_HISTORY` (hoặc `SHARE_HISTORY`).
 
