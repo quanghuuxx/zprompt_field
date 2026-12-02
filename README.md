@@ -15,11 +15,11 @@ in a GUI app: click to place the cursor, drag to select, `Ctrl+C`/`Ctrl+V` to co
           │ src/mention/matcher.rs   │
           └──────────────────────────┘
 
- FILE  ↑↓ select  <CR>/<Tab> insert  <Esc> close                        2:12
+ FILE  ↑↓ select  <Enter>/<Tab> insert  <Esc> close                     2:12
 ```
 
 The bottom bar is styled after neovim's lualine: a mode block (`EDIT`, or `FILE` while the
-`@` picker is open), key hints in vim notation, and the cursor's `line:col`.
+`@` picker is open), key hints, and the cursor's `line:col`.
 
 ## Features
 
