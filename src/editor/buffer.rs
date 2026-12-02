@@ -59,8 +59,13 @@ impl Buffer {
 
     /// Chọn `range`, con trỏ nằm ở `range.end`.
     pub fn select(&mut self, range: Range<usize>) {
-        self.anchor = self.snap(range.start);
-        self.head = self.snap(range.end);
+        self.set_selection(range.start, range.end);
+    }
+
+    /// Chọn từ `anchor` tới `head` (có hướng: `head` có thể đứng trước `anchor`).
+    pub fn set_selection(&mut self, anchor: usize, head: usize) {
+        self.anchor = self.snap(anchor);
+        self.head = self.snap(head);
     }
 
     pub fn select_all(&mut self) {
