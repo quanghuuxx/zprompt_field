@@ -7,13 +7,13 @@ use ratatui::style::{Color, Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::App;
-use crate::editor::layout::{TAB_WIDTH, grapheme_width};
+use crate::editor::layout::{TAB_WIDTH, grapheme_width, str_width};
 use crate::syntax::{TokenKind, highlight};
 
-/// Gợi ý phím (phím, mô tả) theo ký hiệu của neovim.
+/// Gợi ý phím (phím, mô tả), viết rõ tên phím trong `<...>`.
 const HINTS: &[(&str, &str)] =
-    &[("<CR>", "submit"), ("<S-CR>", "newline"), ("<Esc>", "cancel"), ("@", "file"), ("<Tab>", "suggest")];
-const HINTS_POPUP: &[(&str, &str)] = &[("↑↓", "select"), ("<CR>/<Tab>", "insert"), ("<Esc>", "close")];
+    &[("<Enter>", "Submit"), ("<Shift-Enter>", "Newline"), ("<Esc>", "Cancel"), ("@", "Metion"), ("<Tab>", "Accept suggest")];
+const HINTS_POPUP: &[(&str, &str)] = &[("↑↓", "Select"), ("<Enter>/<Tab>", "Insert"), ("<Esc>", "Close")];
 
 // Màu thanh trạng thái (Material Palenight, cùng tông với màu cú pháp).
 const BAR_BG: Color = Color::Rgb(0x29, 0x2D, 0x3E);
@@ -75,8 +75,8 @@ pub fn render(app: &App, frame: &mut Frame) {
     }
 }
 
-/// Thanh trạng thái: `[ MODE ]` gợi ý phím ... `[ dòng:cột ]`. Khi hẹp, phần gợi ý
-/// bị cắt, hai khối hai bên luôn hiện.
+/// Thanh trạng thái: `[ MODE ]` gợi ý phím ... `[ dòng:cột ]`. Khi hẹp, các gợi ý
+/// cuối bị bỏ bớt, hai khối hai bên luôn hiện.
 fn render_status(app: &App, buf: &mut Buffer, width: u16, y: u16) {
     let (mode, color, hints) = match app.mention() {
         Some(_) => (" FILE ", FILE_MODE, HINTS_POPUP),
@@ -95,12 +95,13 @@ fn render_status(app: &App, buf: &mut Buffer, width: u16, y: u16) {
     let (mut x, _) = buf.set_stringn(0, y, mode, width as usize, block);
     let end = position_x.saturating_sub(1); // chừa một ô trước khối vị trí
     for (k, desc) in hints {
+        // Không đủ chỗ thì bỏ cả gợi ý, không cắt giữa chữ.
+        let w = str_width(k) + str_width(desc) + 3;
+        if x as usize + w > end as usize {
+            return;
+        }
         for (text, style) in [(" ", bar), (*k, key), (" ", bar), (*desc, bar), (" ", bar)] {
-            let room = end.saturating_sub(x) as usize;
-            if room == 0 {
-                return;
-            }
-            x = buf.set_stringn(x, y, text, room, style).0;
+            x = buf.set_stringn(x, y, text, w, style).0;
         }
     }
 }
@@ -272,12 +273,22 @@ mod tests {
         );
         let t = draw(&app, 60, 4);
         let bar = &lines(&t)[3];
-        assert!(bar.starts_with(" EDIT  <CR> submit  <S-CR> newline"), "{bar:?}");
+        assert!(bar.starts_with(" EDIT  <Enter> submit  <Shift-Enter> newline"), "{bar:?}");
         assert!(bar.ends_with(" 2:3 "), "{bar:?}");
         let buf = t.backend().buffer();
         assert_eq!(buf[(1, 3)].bg, EDIT_MODE); // khối mode
-        assert_eq!(buf[(7, 3)].fg, EDIT_MODE); // phím `<CR>`
+        assert_eq!(buf[(7, 3)].fg, EDIT_MODE); // phím `<Enter>`
         assert_eq!(buf[(59, 3)].bg, EDIT_MODE); // khối vị trí
+    }
+
+    #[test]
+    fn hints_that_do_not_fit_are_dropped_whole() {
+        let app = App::new("x".into(), Box::new(NoClipboard), Box::new(StaticIndex::default()), Suggester::default(), 80, 4);
+        let t = draw(&app, 80, 4);
+        let bar = &lines(&t)[3];
+        assert!(bar.contains("@ file"), "{bar:?}");
+        assert!(!bar.contains("<Tab>"), "{bar:?}"); // không vừa 80 cột → bỏ cả gợi ý
+        assert!(bar.ends_with(" 1:2 "), "{bar:?}");
     }
 
     #[test]
