@@ -23,7 +23,9 @@ pub fn render(app: &App, frame: &mut Frame) {
     }
 
     let selected = Style::default().add_modifier(Modifier::REVERSED);
-    let text = app.text();
+    let text = app.display();
+    let real_len = app.text().len();
+    let ghost = Style::default().add_modifier(Modifier::DIM);
     let sel = app.selection();
     let layout = app.layout();
     let visible = layout.rows().iter().skip(app.scroll()).take(app.editor_height());
@@ -33,7 +35,13 @@ pub fn render(app: &App, frame: &mut Frame) {
         let mut x = 0u16;
         for (i, g) in text[row.start..row.end].grapheme_indices(true) {
             let off = row.start + i;
-            let style = if sel.contains(&off) { selected } else { Style::default() };
+            let style = if off >= real_len {
+                ghost
+            } else if sel.contains(&off) {
+                selected
+            } else {
+                Style::default()
+            };
             let w = grapheme_width(g);
             let shown = match g {
                 "\t" => " ".repeat(TAB_WIDTH),
@@ -88,6 +96,7 @@ mod tests {
     use super::*;
     use crate::clipboard::Clipboard;
     use crate::mention::index::StaticIndex;
+    use crate::suggest::Suggester;
 
     struct NoClipboard;
     impl Clipboard for NoClipboard {
@@ -112,7 +121,7 @@ mod tests {
 
     #[test]
     fn renders_wrapped_text_and_help_bar() {
-        let app = App::new("git commit --amend".into(), Box::new(NoClipboard), Box::new(StaticIndex::default()), 12, 4);
+        let app = App::new("git commit --amend".into(), Box::new(NoClipboard), Box::new(StaticIndex::default()), Suggester::default(), 12, 4);
         let t = draw(&app, 12, 4);
         let l = lines(&t);
         assert_eq!(l[0], "git commit  ");
@@ -122,14 +131,14 @@ mod tests {
 
     #[test]
     fn cursor_is_placed_at_end() {
-        let app = App::new("abc".into(), Box::new(NoClipboard), Box::new(StaticIndex::default()), 20, 4);
+        let app = App::new("abc".into(), Box::new(NoClipboard), Box::new(StaticIndex::default()), Suggester::default(), 20, 4);
         let mut t = draw(&app, 20, 4);
         assert_eq!(t.get_cursor_position().unwrap(), Position::new(3, 0));
     }
 
     #[test]
     fn selection_is_reversed() {
-        let mut app = App::new("abc".into(), Box::new(NoClipboard), Box::new(StaticIndex::default()), 20, 4);
+        let mut app = App::new("abc".into(), Box::new(NoClipboard), Box::new(StaticIndex::default()), Suggester::default(), 20, 4);
         app.update(crate::app::Action::SelectAll);
         let t = draw(&app, 20, 4);
         let cell = &t.backend().buffer()[(1, 0)];
@@ -138,7 +147,7 @@ mod tests {
 
     #[test]
     fn too_small_terminal_shows_notice() {
-        let app = App::new("abc".into(), Box::new(NoClipboard), Box::new(StaticIndex::default()), 5, 2);
+        let app = App::new("abc".into(), Box::new(NoClipboard), Box::new(StaticIndex::default()), Suggester::default(), 5, 2);
         let t = draw(&app, 5, 2);
         assert_eq!(lines(&t)[0], "Termi");
     }
@@ -146,7 +155,7 @@ mod tests {
     #[test]
     fn popup_lists_matches_below_at_and_switches_help() {
         let index = StaticIndex::new(&["src/app.rs", "src/main.rs"]);
-        let mut app = App::new("cat ".into(), Box::new(NoClipboard), Box::new(index), 30, 6);
+        let mut app = App::new("cat ".into(), Box::new(NoClipboard), Box::new(index), Suggester::default(), 30, 6);
         for c in "@src".chars() {
             app.update(crate::app::Action::Type(c));
         }
@@ -156,5 +165,18 @@ mod tests {
         assert!(l[2].contains("src/main.rs"), "{l:?}");
         assert!(l[5].starts_with(" ↑↓ chọn"));
         assert_eq!(t.backend().buffer()[(5, 1)].bg, Color::Blue); // mục đầu đang chọn
+    }
+
+    #[test]
+    fn ghost_text_is_dim_after_cursor() {
+        let suggester = Suggester::new(vec!["git status".into()]);
+        let index = Box::new(StaticIndex::default());
+        let app = App::new("git st".into(), Box::new(NoClipboard), index, suggester, 20, 4);
+        let mut t = draw(&app, 20, 4);
+        assert_eq!(lines(&t)[0], "git status          ");
+        let buf = t.backend().buffer();
+        assert!(buf[(7, 0)].modifier.contains(Modifier::DIM));
+        assert!(!buf[(5, 0)].modifier.contains(Modifier::DIM));
+        assert_eq!(t.get_cursor_position().unwrap(), Position::new(6, 0));
     }
 }

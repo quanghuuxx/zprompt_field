@@ -3,6 +3,7 @@ mod clipboard;
 mod editor;
 mod input;
 mod mention;
+mod suggest;
 mod view;
 
 use std::io::{self, stdout};
@@ -29,29 +30,33 @@ use app::{App, Outcome};
 use clipboard::SystemClipboard;
 use input::Input;
 use mention::index::CwdIndex;
+use suggest::{Suggester, histfile};
 
 const USAGE: &str = "\
-usage: zprompt_field <file>
+usage: zprompt_field [--history <histfile>] <file>
 
 Trình soạn thảo cho widget edit-command-line của zsh.
-Cài đặt: export VISUAL=zprompt_field
+Cài đặt: zstyle :zle:edit-command-line editor zprompt_field --history \"$HISTFILE\"
+
+--history  file history của zsh để gợi ý lệnh (ghost text); → hoặc End để nhận
 
 Enter xác nhận · Shift+Enter (hoặc Alt+Enter) xuống dòng · Esc huỷ";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let path = match args.as_slice() {
+    let (history, path) = match args.as_slice() {
         [a] if a == "-h" || a == "--help" => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        [p] => PathBuf::from(p),
+        [p] => (None, PathBuf::from(p)),
+        [flag, h, p] if flag == "--history" => (Some(PathBuf::from(h)), PathBuf::from(p)),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
         }
     };
-    match run(&path) {
+    match run(&path, history.as_deref()) {
         Ok(Outcome::Submit) => ExitCode::SUCCESS,
         Ok(Outcome::Cancel) => ExitCode::from(1),
         Err(e) => {
@@ -61,7 +66,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(path: &Path) -> Result<Outcome, String> {
+fn run(path: &Path, history: Option<&Path>) -> Result<Outcome, String> {
     let shown = path.display();
     let bytes = fs::read(path).map_err(|e| format!("không đọc được {shown}: {e}"))?;
     let mut text = String::from_utf8(bytes).map_err(|_| format!("{shown} không phải UTF-8"))?;
@@ -72,7 +77,7 @@ fn run(path: &Path) -> Result<Outcome, String> {
 
     let (outcome, text) = {
         let _guard = TerminalGuard::enter().map_err(|e| format!("không mở được terminal: {e}"))?;
-        edit(text).map_err(|e| format!("lỗi terminal: {e}"))?
+        edit(text, load_suggester(history)).map_err(|e| format!("lỗi terminal: {e}"))?
     }; // guard được drop ở đây → terminal đã khôi phục trước khi ghi file
 
     if outcome == Outcome::Submit {
@@ -81,7 +86,13 @@ fn run(path: &Path) -> Result<Outcome, String> {
     Ok(outcome)
 }
 
-fn edit(text: String) -> io::Result<(Outcome, String)> {
+/// File history thiếu hoặc không đọc được thì chỉ đơn giản là không có gợi ý.
+fn load_suggester(history: Option<&Path>) -> Suggester {
+    let commands = history.and_then(|p| fs::read(p).ok()).map(|b| histfile::parse(&b));
+    Suggester::new(commands.unwrap_or_default())
+}
+
+fn edit(text: String, suggester: Suggester) -> io::Result<(Outcome, String)> {
     let terminated = Arc::new(AtomicBool::new(false));
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
         signal_hook::flag::register(sig, Arc::clone(&terminated))?;
@@ -91,7 +102,7 @@ fn edit(text: String) -> io::Result<(Outcome, String)> {
     let size = terminal.size()?;
     let index = Box::new(CwdIndex::new(env::current_dir()?));
     let clipboard = Box::new(SystemClipboard::new());
-    let mut app = App::new(text, clipboard, index, size.width, size.height);
+    let mut app = App::new(text, clipboard, index, suggester, size.width, size.height);
     let mut input = Input::default();
 
     loop {
