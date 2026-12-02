@@ -1,6 +1,7 @@
 //! Trạng thái tổng của editor và `update(Action)`: nơi điều phối buffer,
 //! history, layout và clipboard.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::clipboard::Clipboard;
@@ -10,6 +11,7 @@ use crate::editor::layout::{Layout, str_width};
 use crate::mention::index::FileIndex;
 use crate::mention::matcher::{rank, shell_escape};
 use crate::mention::trigger::mention_at;
+use crate::suggest::Suggester;
 
 /// Số hàng cuộn mỗi nấc con lăn.
 const SCROLL_STEP: isize = 3;
@@ -86,6 +88,9 @@ pub struct App {
     mention: Option<Mention>,
     /// Offset của `@` mà người dùng đã đóng popup bằng Esc.
     dismissed_at: Option<usize>,
+    suggester: Suggester,
+    /// Ghost text từ history, hiện sau con trỏ khi con trỏ ở cuối văn bản.
+    ghost: Option<String>,
 }
 
 /// Popup `@` đang mở.
@@ -114,6 +119,7 @@ impl App {
         text: String,
         clipboard: Box<dyn Clipboard>,
         index: Box<dyn FileIndex>,
+        suggester: Suggester,
         width: u16,
         height: u16,
     ) -> Self {
@@ -130,7 +136,10 @@ impl App {
             index,
             mention: None,
             dismissed_at: None,
+            suggester,
+            ghost: None,
         };
+        app.refresh_ghost();
         app.ensure_cursor_visible();
         app
     }
@@ -151,8 +160,17 @@ impl App {
         self.scroll
     }
 
+    /// Văn bản đang hiển thị: nội dung thật + ghost text (nếu có). Layout,
+    /// con trỏ và hit-test đều tính trên chuỗi này để luôn khớp với màn hình.
+    pub fn display(&self) -> Cow<'_, str> {
+        match &self.ghost {
+            Some(g) => Cow::Owned(format!("{}{g}", self.text())),
+            None => Cow::Borrowed(self.text()),
+        }
+    }
+
     pub fn layout(&self) -> Layout {
-        Layout::new(self.buffer.text(), self.width as usize)
+        Layout::new(&self.display(), self.width as usize)
     }
 
     /// Số hàng của vùng soạn thảo (trừ thanh phím tắt ở đáy).
@@ -162,7 +180,7 @@ impl App {
 
     /// Vị trí con trỏ trên màn hình, `None` nếu đang cuộn ra ngoài.
     pub fn cursor_screen_pos(&self) -> Option<(u16, u16)> {
-        let (row, col) = self.layout().position_of(self.text(), self.buffer.cursor());
+        let (row, col) = self.layout().position_of(&self.display(), self.buffer.cursor());
         let row = row.checked_sub(self.scroll).filter(|&r| r < self.editor_height())?;
         Some((col.min(self.width.saturating_sub(1) as usize) as u16, row as u16))
     }
@@ -179,6 +197,7 @@ impl App {
     pub fn tick(&mut self) {
         if self.index.poll() {
             self.refresh_mention();
+            self.refresh_ghost();
         }
     }
 
@@ -186,7 +205,7 @@ impl App {
     pub fn popup_area(&self) -> Option<PopupArea> {
         let m = self.mention.as_ref()?;
         let layout = self.layout();
-        let (row, col) = layout.position_of(self.text(), m.range.start);
+        let (row, col) = layout.position_of(&self.display(), m.range.start);
         let row = row.checked_sub(self.scroll).filter(|&r| r < self.editor_height())?;
         let rows = m.matches.len().clamp(1, POPUP_ROWS);
         let widest = m.matches.iter().map(|p| str_width(p)).max().unwrap_or(0);
@@ -209,6 +228,28 @@ impl App {
         }
         self.update_editor(action);
         self.refresh_mention();
+        self.refresh_ghost();
+    }
+
+    /// Tính lại ghost text: chỉ khi con trỏ ở cuối, không chọn gì, không có popup.
+    fn refresh_ghost(&mut self) {
+        let at_end = self.buffer.cursor() == self.text().len() && !self.buffer.has_selection();
+        let ghost = (at_end && self.mention.is_none())
+            .then(|| self.suggester.suggest(self.text()).map(str::to_owned))
+            .flatten();
+        if ghost != self.ghost {
+            self.ghost = ghost;
+            // Ghost có thể làm từ cuối bị wrap xuống hàng mới.
+            self.ensure_cursor_visible();
+        }
+    }
+
+    /// `→`/`End` ở cuối văn bản: nhận ghost text. `true` nếu đã nhận.
+    fn accept_ghost(&mut self) -> bool {
+        let Some(ghost) = self.ghost.take() else { return false };
+        self.edit(EditKind::Other, |b| b.insert(&ghost));
+        self.history.break_group();
+        true
     }
 
     /// Phím/chuột dành cho popup; `true` nếu đã xử lý.
@@ -291,6 +332,11 @@ impl App {
     }
 
     fn update_editor(&mut self, action: Action) {
+        let accepts = matches!(action, Action::Right { extend: false } | Action::End { extend: false });
+        if accepts && self.accept_ghost() {
+            self.ensure_cursor_visible();
+            return;
+        }
         let keeps_column = matches!(action, Action::Up { .. } | Action::Down { .. });
         match action {
             Action::Type(c) => self.edit(EditKind::Insert, |b| b.insert(c.encode_utf8(&mut [0; 4]))),
@@ -362,7 +408,8 @@ impl App {
 
     fn vertical(&mut self, delta: isize, extend: bool) {
         let layout = self.layout();
-        let (row, col) = layout.position_of(self.text(), self.buffer.cursor());
+        let display = self.display().into_owned();
+        let (row, col) = layout.position_of(&display, self.buffer.cursor());
         let col = *self.preferred_col.get_or_insert(col);
         let target = row as isize + delta;
         let off = if target < 0 {
@@ -370,7 +417,7 @@ impl App {
         } else if target as usize >= layout.rows().len() {
             self.text().len()
         } else {
-            layout.offset_at(self.text(), target as usize, col)
+            layout.offset_at(&display, target as usize, col)
         };
         self.motion(|b| b.set_cursor(off, extend));
     }
@@ -393,7 +440,7 @@ impl App {
     /// Offset văn bản tại ô màn hình; hàng ngoài vùng soạn thảo bị kẹp lại.
     fn offset_at_screen(&self, col: u16, row: u16) -> usize {
         let row = (row as usize).min(self.editor_height() - 1) + self.scroll;
-        self.layout().offset_at(self.text(), row, col as usize)
+        self.layout().offset_at(&self.display(), row, col as usize)
     }
 
     fn press(&mut self, col: u16, row: u16, clicks: u8, extend: bool) {
@@ -451,7 +498,7 @@ impl App {
     }
 
     fn ensure_cursor_visible(&mut self) {
-        let (row, _) = self.layout().position_of(self.text(), self.buffer.cursor());
+        let (row, _) = self.layout().position_of(&self.display(), self.buffer.cursor());
         let height = self.editor_height();
         if row < self.scroll {
             self.scroll = row;
@@ -482,12 +529,14 @@ mod tests {
         }
     }
 
+    const HISTORY: &[&str] = &["git status", "git commit --amend"];
     const FILES: &[&str] = &["Cargo.toml", "src/", "src/app.rs", "src/main.rs", "my file.txt"];
 
     fn app(text: &str) -> (App, FakeClipboard) {
         let clip = FakeClipboard::default();
         let index = Box::new(StaticIndex::new(FILES));
-        (App::new(text.into(), Box::new(clip.clone()), index, 20, 5), clip)
+        let suggester = Suggester::new(HISTORY.iter().map(|s| s.to_string()).collect());
+        (App::new(text.into(), Box::new(clip.clone()), index, suggester, 20, 5), clip)
     }
 
     fn typed(app: &mut App, s: &str) {
@@ -716,5 +765,70 @@ mod tests {
         a.update(Action::Submit);
         a.update(Action::Undo);
         assert_eq!(a.text(), "cat @main");
+    }
+
+    #[test]
+    fn ghost_shows_right_after_opening() {
+        let (a, _) = app("git s");
+        assert_eq!(a.ghost.as_deref(), Some("tatus"));
+    }
+
+    #[test]
+    fn ghost_appears_for_history_prefix() {
+        let (mut a, _) = app("");
+        typed(&mut a, "git c");
+        assert_eq!(a.ghost.as_deref(), Some("ommit --amend"));
+        assert_eq!(a.display(), "git commit --amend");
+        assert_eq!(a.text(), "git c");
+    }
+
+    #[test]
+    fn right_or_end_accepts_ghost() {
+        for key in [Action::Right { extend: false }, Action::End { extend: false }] {
+            let (mut a, _) = app("");
+            typed(&mut a, "git s");
+            a.update(key);
+            assert_eq!(a.text(), "git status");
+            assert_eq!(a.ghost.as_deref(), None);
+        }
+    }
+
+    #[test]
+    fn ghost_hidden_when_cursor_not_at_end_or_selection() {
+        let (mut a, _) = app("");
+        typed(&mut a, "git s");
+        a.update(Action::Left { extend: false });
+        assert_eq!(a.ghost.as_deref(), None);
+        a.update(Action::Right { extend: false }); // chỉ di chuyển, không nhận
+        assert_eq!(a.text(), "git s");
+        assert!(a.ghost.as_deref().is_some());
+        a.update(Action::SelectAll);
+        assert_eq!(a.ghost.as_deref(), None);
+    }
+
+    #[test]
+    fn ghost_hidden_while_mention_popup_open() {
+        let (mut a, _) = app("");
+        typed(&mut a, "git @");
+        assert!(a.mention().is_some());
+        assert_eq!(a.ghost.as_deref(), None);
+    }
+
+    #[test]
+    fn accepting_ghost_is_one_undo_step() {
+        let (mut a, _) = app("");
+        typed(&mut a, "git s");
+        a.update(Action::End { extend: false });
+        a.update(Action::Undo);
+        assert_eq!(a.text(), "git s");
+    }
+
+    #[test]
+    fn click_on_ghost_puts_cursor_at_end_of_text() {
+        let (mut a, _) = app("");
+        typed(&mut a, "git c");
+        a.update(Action::Press { col: 15, row: 0, clicks: 1, extend: false });
+        assert_eq!(a.selection(), 5..5);
+        assert_eq!(a.text(), "git c");
     }
 }

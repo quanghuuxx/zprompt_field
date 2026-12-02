@@ -128,6 +128,19 @@ Lỗi được in ra stderr *sau khi* đã khôi phục terminal.
 - `view`: snapshot bằng `ratatui::backend::TestBackend`.
 - Smoke thủ công: đặt `VISUAL`, sửa lệnh thật trong zsh.
 
+## Gợi ý từ history (ghost text)
+
+- Bật bằng `--history <histfile>`:
+  `zstyle :zle:edit-command-line editor zprompt_field --history "$HISTFILE"`
+  (`HISTFILE` không được export nên phải truyền qua tham số).
+- Đọc file history của zsh: bỏ tiền tố `: ts:dur;` (EXTENDED_HISTORY), nối lệnh nhiều dòng
+  (dòng kết thúc bằng `\`), giải mã metafy (byte `0x83` + byte kế XOR `0x20`).
+- Gợi ý = phần còn thiếu của lệnh mới nhất bắt đầu bằng toàn bộ văn bản đang gõ; chỉ hiện khi
+  con trỏ ở cuối, không chọn gì, không có popup `@`. Hiển thị mờ sau con trỏ.
+- `→` hoặc `End` ở cuối văn bản nhận gợi ý (một bước undo).
+- Layout/hit-test tính trên văn bản + ghost để con trỏ luôn khớp màn hình.
+- Lệnh của phiên đang mở chỉ có khi bật `INC_APPEND_HISTORY` (hoặc `SHARE_HISTORY`).
+
 ## Ngoài phạm vi v1
 
 Tô màu cú pháp, số dòng, menu chuột phải, kéo thả vùng chọn, giữ vị trí con trỏ của zsh,
