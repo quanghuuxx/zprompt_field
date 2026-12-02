@@ -244,7 +244,7 @@ impl App {
         }
     }
 
-    /// `→`/`End` ở cuối văn bản: nhận ghost text. `true` nếu đã nhận.
+    /// `→`/`End`/`Tab` khi có ghost text: nhận nó. `true` nếu đã nhận.
     fn accept_ghost(&mut self) -> bool {
         let Some(ghost) = self.ghost.take() else { return false };
         self.edit(EditKind::Other, |b| b.insert(&ghost));
@@ -332,7 +332,10 @@ impl App {
     }
 
     fn update_editor(&mut self, action: Action) {
-        let accepts = matches!(action, Action::Right { extend: false } | Action::End { extend: false });
+        let accepts = matches!(
+            action,
+            Action::Right { extend: false } | Action::End { extend: false } | Action::Type('\t')
+        );
         if accepts && self.accept_ghost() {
             self.ensure_cursor_visible();
             return;
@@ -791,6 +794,16 @@ mod tests {
             assert_eq!(a.text(), "git status");
             assert_eq!(a.ghost.as_deref(), None);
         }
+    }
+
+    #[test]
+    fn tab_accepts_ghost_otherwise_inserts_tab() {
+        let (mut a, _) = app("");
+        typed(&mut a, "git s");
+        a.update(Action::Type('\t'));
+        assert_eq!(a.text(), "git status");
+        a.update(Action::Type('\t')); // hết gợi ý → chèn tab
+        assert_eq!(a.text(), "git status\t");
     }
 
     #[test]

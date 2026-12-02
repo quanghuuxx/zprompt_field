@@ -9,7 +9,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::app::App;
 use crate::editor::layout::{TAB_WIDTH, grapheme_width};
 
-const HELP: &str = " Enter xác nhận · Shift+Enter xuống dòng · Esc huỷ · @ chèn file";
+const HELP: &str = " Enter xác nhận · Shift+Enter xuống dòng · Esc huỷ · @ file · Tab gợi ý";
 const HELP_POPUP: &str = " ↑↓ chọn · Enter/Tab chèn · Esc đóng";
 const MIN_WIDTH: u16 = 10;
 const MIN_HEIGHT: u16 = 3;
