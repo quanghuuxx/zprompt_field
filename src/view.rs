@@ -8,6 +8,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::App;
 use crate::editor::layout::{TAB_WIDTH, grapheme_width};
+use crate::syntax::{TokenKind, highlight};
 
 const HELP: &str = " Enter xác nhận · Shift+Enter xuống dòng · Esc huỷ · @ file · Tab gợi ý";
 const HELP_POPUP: &str = " ↑↓ chọn · Enter/Tab chèn · Esc đóng";
@@ -27,6 +28,7 @@ pub fn render(app: &App, frame: &mut Frame) {
     let real_len = app.text().len();
     let ghost = Style::default().add_modifier(Modifier::DIM);
     let sel = app.selection();
+    let colors = token_colors(app.text());
     let layout = app.layout();
     let visible = layout.rows().iter().skip(app.scroll()).take(app.editor_height());
 
@@ -37,10 +39,9 @@ pub fn render(app: &App, frame: &mut Frame) {
             let off = row.start + i;
             let style = if off >= real_len {
                 ghost
-            } else if sel.contains(&off) {
-                selected
             } else {
-                Style::default()
+                let base = colors[off].map_or(Style::default(), |c| Style::default().fg(c));
+                if sel.contains(&off) { base.patch(selected) } else { base }
             };
             let w = grapheme_width(g);
             let shown = match g {
@@ -67,6 +68,30 @@ pub fn render(app: &App, frame: &mut Frame) {
     if let Some((x, y)) = app.cursor_screen_pos() {
         frame.set_cursor_position(Position::new(x, y));
     }
+}
+
+/// Màu theo từng byte của `text`, cùng bảng màu mặc định của termine.
+fn token_colors(text: &str) -> Vec<Option<Color>> {
+    let mut colors = vec![None; text.len()];
+    for token in highlight(text) {
+        let color = token_color(token.kind);
+        colors[token.span].fill(color);
+    }
+    colors
+}
+
+fn token_color(kind: TokenKind) -> Option<Color> {
+    let rgb = match kind {
+        TokenKind::Command => 0x82AAFF,
+        TokenKind::Subcommand | TokenKind::Operator => 0x89DDFF,
+        TokenKind::Flag => 0xC792EA,
+        TokenKind::Path => 0xC3E88D,
+        TokenKind::Url => 0x80CBC4,
+        TokenKind::String => 0xECC48D,
+        TokenKind::Variable => 0xF78C6C,
+        TokenKind::Plain => return None, // giữ màu chữ mặc định của terminal
+    };
+    Some(Color::from_u32(rgb))
 }
 
 fn render_popup(app: &App, buf: &mut Buffer) {
@@ -178,5 +203,24 @@ mod tests {
         assert!(buf[(7, 0)].modifier.contains(Modifier::DIM));
         assert!(!buf[(5, 0)].modifier.contains(Modifier::DIM));
         assert_eq!(t.get_cursor_position().unwrap(), Position::new(6, 0));
+    }
+
+    #[test]
+    fn shell_tokens_are_colored() {
+        let app = App::new(
+            "git commit -m \"x\" | wc".into(),
+            Box::new(NoClipboard),
+            Box::new(StaticIndex::default()),
+            Suggester::default(),
+            40,
+            4,
+        );
+        let t = draw(&app, 40, 4);
+        let fg = |x: u16| t.backend().buffer()[(x, 0)].fg;
+        assert_eq!(fg(0), Color::from_u32(0x82AAFF)); // git: command
+        assert_eq!(fg(4), Color::from_u32(0x89DDFF)); // commit: subcommand
+        assert_eq!(fg(11), Color::from_u32(0xC792EA)); // -m: flag
+        assert_eq!(fg(14), Color::from_u32(0xECC48D)); // "x": string
+        assert_eq!(fg(3), Color::Reset); // khoảng trắng: mặc định
     }
 }
