@@ -6,10 +6,18 @@ use std::ops::Range;
 use crate::clipboard::Clipboard;
 use crate::editor::buffer::Buffer;
 use crate::editor::history::{EditKind, History};
-use crate::editor::layout::Layout;
+use crate::editor::layout::{Layout, str_width};
+use crate::mention::index::FileIndex;
+use crate::mention::matcher::{rank, shell_escape};
+use crate::mention::trigger::mention_at;
 
 /// Số hàng cuộn mỗi nấc con lăn.
 const SCROLL_STEP: isize = 3;
+/// Số mục popup hiển thị cùng lúc.
+const POPUP_ROWS: usize = 8;
+/// Số kết quả tối đa giữ lại cho popup.
+const POPUP_RESULTS: usize = 50;
+const POPUP_MIN_WIDTH: usize = 24;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -74,10 +82,41 @@ pub struct App {
     preferred_col: Option<usize>,
     drag: Option<Drag>,
     outcome: Option<Outcome>,
+    index: Box<dyn FileIndex>,
+    mention: Option<Mention>,
+    /// Offset của `@` mà người dùng đã đóng popup bằng Esc.
+    dismissed_at: Option<usize>,
+}
+
+/// Popup `@` đang mở.
+#[derive(Debug)]
+pub struct Mention {
+    /// Dải `@query` sẽ bị thay khi chọn.
+    range: Range<usize>,
+    pub matches: Vec<String>,
+    pub selected: usize,
+    /// Số mục index đã thấy lúc tính `matches`.
+    entries_seen: usize,
+}
+
+/// Vị trí popup trên màn hình; `first` là mục đầu tiên đang hiển thị.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PopupArea {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub first: usize,
 }
 
 impl App {
-    pub fn new(text: String, clipboard: Box<dyn Clipboard>, width: u16, height: u16) -> Self {
+    pub fn new(
+        text: String,
+        clipboard: Box<dyn Clipboard>,
+        index: Box<dyn FileIndex>,
+        width: u16,
+        height: u16,
+    ) -> Self {
         let mut app = Self {
             buffer: Buffer::new(text),
             history: History::default(),
@@ -88,6 +127,9 @@ impl App {
             preferred_col: None,
             drag: None,
             outcome: None,
+            index,
+            mention: None,
+            dismissed_at: None,
         };
         app.ensure_cursor_visible();
         app
@@ -125,7 +167,130 @@ impl App {
         Some((col.min(self.width.saturating_sub(1) as usize) as u16, row as u16))
     }
 
+    pub fn mention(&self) -> Option<&Mention> {
+        self.mention.as_ref()
+    }
+
+    pub fn is_scanning(&self) -> bool {
+        self.index.is_scanning()
+    }
+
+    /// Nhận kết quả index mới và cập nhật popup.
+    pub fn tick(&mut self) {
+        if self.index.poll() {
+            self.refresh_mention();
+        }
+    }
+
+    /// Vị trí popup: ngay dưới `@`, hoặc phía trên nếu bên dưới không đủ chỗ.
+    pub fn popup_area(&self) -> Option<PopupArea> {
+        let m = self.mention.as_ref()?;
+        let layout = self.layout();
+        let (row, col) = layout.position_of(self.text(), m.range.start);
+        let row = row.checked_sub(self.scroll).filter(|&r| r < self.editor_height())?;
+        let rows = m.matches.len().clamp(1, POPUP_ROWS);
+        let widest = m.matches.iter().map(|p| str_width(p)).max().unwrap_or(0);
+        let width = (widest.max(POPUP_MIN_WIDTH) + 2).min(self.width as usize);
+        let below = self.editor_height() - row - 1;
+        let y = if below >= rows || below >= row { row + 1 } else { row.saturating_sub(rows) };
+        let height = rows.min(below.max(row));
+        Some(PopupArea {
+            x: col.min(self.width as usize - width) as u16,
+            y: y as u16,
+            width: width as u16,
+            height: height.max(1) as u16,
+            first: m.selected.saturating_sub(height.max(1) - 1),
+        })
+    }
+
     pub fn update(&mut self, action: Action) {
+        if self.mention.is_some() && self.update_popup(&action) {
+            return;
+        }
+        self.update_editor(action);
+        self.refresh_mention();
+    }
+
+    /// Phím/chuột dành cho popup; `true` nếu đã xử lý.
+    fn update_popup(&mut self, action: &Action) -> bool {
+        let Some(m) = &mut self.mention else { return false };
+        let count = m.matches.len();
+        match *action {
+            Action::Up { extend: false } if count > 0 => m.selected = (m.selected + count - 1) % count,
+            Action::Down { extend: false } if count > 0 => m.selected = (m.selected + 1) % count,
+            Action::Submit | Action::Type('\t') => {
+                if count == 0 {
+                    return matches!(action, Action::Type('\t'));
+                }
+                let i = m.selected;
+                self.accept_mention(i);
+            }
+            Action::Cancel => {
+                self.dismissed_at = Some(m.range.start);
+                self.mention = None;
+            }
+            Action::Press { col, row, .. } => {
+                let Some(area) = self.popup_area() else { return false };
+                let inside = (area.x..area.x + area.width).contains(&col)
+                    && (area.y..area.y + area.height).contains(&row);
+                if !inside {
+                    return false; // click ra ngoài: xử lý như editor, popup tự đóng
+                }
+                let i = area.first + (row - area.y) as usize;
+                if i < count {
+                    self.accept_mention(i);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn accept_mention(&mut self, i: usize) {
+        let Some(m) = self.mention.take() else { return };
+        let path = &m.matches[i];
+        let mut insert = shell_escape(path);
+        if !path.ends_with('/') {
+            insert.push(' ');
+        }
+        self.edit(EditKind::Other, |b| b.replace_range(m.range, &insert));
+        self.history.break_group();
+        self.ensure_cursor_visible();
+    }
+
+    /// Mở/đóng/cập nhật popup theo vị trí con trỏ hiện tại.
+    fn refresh_mention(&mut self) {
+        let range = (!self.buffer.has_selection())
+            .then(|| mention_at(self.text(), self.buffer.cursor()))
+            .flatten();
+        let Some(range) = range else {
+            self.mention = None;
+            self.dismissed_at = None;
+            return;
+        };
+        if self.dismissed_at == Some(range.start) {
+            self.mention = None;
+            return;
+        }
+        self.index.start();
+        let seen = self.index.entries().len();
+        if let Some(m) = &self.mention
+            && m.range == range
+            && m.entries_seen == seen
+        {
+            return;
+        }
+        let query = &self.text()[range.start + 1..range.end];
+        let matches = rank(self.index.entries(), query, POPUP_RESULTS);
+        // Giữ mục đang chọn khi chỉ có thêm kết quả index; về đầu khi query đổi.
+        let selected = match &self.mention {
+            Some(m) if m.range == range => m.selected.min(matches.len().saturating_sub(1)),
+            _ => 0,
+        };
+        self.mention = Some(Mention { range, matches, selected, entries_seen: seen });
+    }
+
+    fn update_editor(&mut self, action: Action) {
         let keeps_column = matches!(action, Action::Up { .. } | Action::Down { .. });
         match action {
             Action::Type(c) => self.edit(EditKind::Insert, |b| b.insert(c.encode_utf8(&mut [0; 4]))),
@@ -303,6 +468,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::mention::index::StaticIndex;
 
     #[derive(Clone, Default)]
     struct FakeClipboard(Rc<RefCell<Option<String>>>);
@@ -316,9 +482,22 @@ mod tests {
         }
     }
 
+    const FILES: &[&str] = &["Cargo.toml", "src/", "src/app.rs", "src/main.rs", "my file.txt"];
+
     fn app(text: &str) -> (App, FakeClipboard) {
         let clip = FakeClipboard::default();
-        (App::new(text.into(), Box::new(clip.clone()), 20, 5), clip)
+        let index = Box::new(StaticIndex::new(FILES));
+        (App::new(text.into(), Box::new(clip.clone()), index, 20, 5), clip)
+    }
+
+    fn typed(app: &mut App, s: &str) {
+        for c in s.chars() {
+            app.update(Action::Type(c));
+        }
+    }
+
+    fn matches(app: &App) -> Vec<&str> {
+        app.mention().map_or(vec![], |m| m.matches.iter().map(String::as_str).collect())
     }
 
     fn run(app: &mut App, actions: impl IntoIterator<Item = Action>) {
@@ -438,5 +617,104 @@ mod tests {
         assert_eq!(a.scroll(), 0);
         a.update(Action::Scroll(10));
         assert_eq!(a.scroll(), 2);
+    }
+
+    #[test]
+    fn at_word_start_opens_popup_and_filters() {
+        let (mut a, _) = app("cat ");
+        typed(&mut a, "@");
+        assert_eq!(matches(&a)[0], "Cargo.toml");
+        typed(&mut a, "main");
+        assert_eq!(matches(&a), ["src/main.rs"]);
+    }
+
+    #[test]
+    fn at_inside_word_does_not_open_popup() {
+        let (mut a, _) = app("git");
+        typed(&mut a, "@");
+        assert!(a.mention().is_none());
+    }
+
+    #[test]
+    fn enter_inserts_file_with_trailing_space_and_does_not_submit() {
+        let (mut a, _) = app("cat ");
+        typed(&mut a, "@main");
+        a.update(Action::Submit);
+        assert_eq!(a.text(), "cat src/main.rs ");
+        assert_eq!(a.outcome(), None);
+        assert!(a.mention().is_none());
+    }
+
+    #[test]
+    fn directory_is_inserted_without_space_and_paths_are_escaped() {
+        let (mut a, _) = app("ls ");
+        typed(&mut a, "@src/");
+        a.update(Action::Type('\t'));
+        assert_eq!(a.text(), "ls src/");
+
+        let (mut a, _) = app("");
+        typed(&mut a, "@myfile");
+        a.update(Action::Submit);
+        assert_eq!(a.text(), "'my file.txt' ");
+    }
+
+    #[test]
+    fn arrows_move_selection_and_wrap() {
+        let (mut a, _) = app("");
+        typed(&mut a, "@src");
+        let first = matches(&a)[0].to_string();
+        a.update(Action::Up { extend: false });
+        let m = a.mention().unwrap();
+        assert_eq!(m.selected, m.matches.len() - 1);
+        a.update(Action::Down { extend: false });
+        assert_eq!(a.mention().unwrap().matches[a.mention().unwrap().selected], first);
+    }
+
+    #[test]
+    fn esc_closes_popup_only_and_space_resets_it() {
+        let (mut a, _) = app("");
+        typed(&mut a, "@ma");
+        a.update(Action::Cancel);
+        assert!(a.mention().is_none());
+        assert_eq!(a.outcome(), None);
+        typed(&mut a, "i");
+        assert!(a.mention().is_none()); // vẫn là @ đã đóng
+        typed(&mut a, " @");
+        assert!(a.mention().is_some()); // @ mới thì mở lại
+    }
+
+    #[test]
+    fn click_on_popup_item_inserts_it() {
+        let (mut a, _) = app("");
+        typed(&mut a, "@src");
+        let area = a.popup_area().unwrap();
+        assert_eq!(area.y, 1);
+        let second = a.mention().unwrap().matches[1].clone();
+        a.update(Action::Press { col: area.x, row: area.y + 1, clicks: 1, extend: false });
+        assert!(a.text().starts_with(&second));
+    }
+
+    #[test]
+    fn click_outside_popup_closes_it() {
+        let (mut a, _) = app("echo ");
+        typed(&mut a, "@");
+        a.update(Action::Press { col: 0, row: 0, clicks: 1, extend: false });
+        assert!(a.mention().is_none());
+        assert_eq!(a.text(), "echo @");
+    }
+
+    #[test]
+    fn index_starts_lazily() {
+        let (a, _) = app("echo");
+        assert!(a.index.entries().is_empty());
+    }
+
+    #[test]
+    fn insert_is_one_undo_step() {
+        let (mut a, _) = app("cat ");
+        typed(&mut a, "@main");
+        a.update(Action::Submit);
+        a.update(Action::Undo);
+        assert_eq!(a.text(), "cat @main");
     }
 }
