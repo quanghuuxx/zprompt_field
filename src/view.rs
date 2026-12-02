@@ -1,4 +1,4 @@
-//! Vẽ vùng soạn thảo, popup `@` và thanh phím tắt.
+//! Vẽ vùng soạn thảo, popup `@` và thanh trạng thái kiểu lualine.
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -10,8 +10,16 @@ use crate::app::App;
 use crate::editor::layout::{TAB_WIDTH, grapheme_width};
 use crate::syntax::{TokenKind, highlight};
 
-const HELP: &str = " Enter submit · Shift+Enter newline · Esc cancel · @ file · Tab suggest";
-const HELP_POPUP: &str = " ↑↓ select · Enter/Tab insert · Esc close";
+/// Gợi ý phím (phím, mô tả) theo ký hiệu của neovim.
+const HINTS: &[(&str, &str)] =
+    &[("<CR>", "submit"), ("<S-CR>", "newline"), ("<Esc>", "cancel"), ("@", "file"), ("<Tab>", "suggest")];
+const HINTS_POPUP: &[(&str, &str)] = &[("↑↓", "select"), ("<CR>/<Tab>", "insert"), ("<Esc>", "close")];
+
+// Màu thanh trạng thái (Material Palenight, cùng tông với màu cú pháp).
+const BAR_BG: Color = Color::Rgb(0x29, 0x2D, 0x3E);
+const BAR_FG: Color = Color::Rgb(0xA6, 0xAC, 0xCD);
+const EDIT_MODE: Color = Color::Rgb(0x82, 0xAA, 0xFF);
+const FILE_MODE: Color = Color::Rgb(0xC7, 0x92, 0xEA);
 const MIN_WIDTH: u16 = 10;
 const MIN_HEIGHT: u16 = 3;
 
@@ -60,13 +68,40 @@ pub fn render(app: &App, frame: &mut Frame) {
 
     render_popup(app, buf);
 
-    let help = if app.mention().is_some() { HELP_POPUP } else { HELP };
-    let bar_y = area.height - 1;
-    let bar = Style::default().add_modifier(Modifier::DIM | Modifier::REVERSED);
-    buf.set_stringn(0, bar_y, format!("{help:<width$}", width = area.width as usize), area.width as usize, bar);
+    render_status(app, buf, area.width, area.height - 1);
 
     if let Some((x, y)) = app.cursor_screen_pos() {
         frame.set_cursor_position(Position::new(x, y));
+    }
+}
+
+/// Thanh trạng thái: `[ MODE ]` gợi ý phím ... `[ dòng:cột ]`. Khi hẹp, phần gợi ý
+/// bị cắt, hai khối hai bên luôn hiện.
+fn render_status(app: &App, buf: &mut Buffer, width: u16, y: u16) {
+    let (mode, color, hints) = match app.mention() {
+        Some(_) => (" FILE ", FILE_MODE, HINTS_POPUP),
+        None => (" EDIT ", EDIT_MODE, HINTS),
+    };
+    let bar = Style::default().bg(BAR_BG).fg(BAR_FG);
+    let block = Style::default().bg(color).fg(BAR_BG).add_modifier(Modifier::BOLD);
+    let key = Style::default().bg(BAR_BG).fg(color).add_modifier(Modifier::BOLD);
+
+    buf.set_stringn(0, y, " ".repeat(width as usize), width as usize, bar);
+    let (line, col) = app.cursor_line_col();
+    let position = format!(" {line}:{col} ");
+    let position_x = width.saturating_sub(position.len() as u16);
+    buf.set_stringn(position_x, y, &position, position.len(), block);
+
+    let (mut x, _) = buf.set_stringn(0, y, mode, width as usize, block);
+    let end = position_x.saturating_sub(1); // chừa một ô trước khối vị trí
+    for (k, desc) in hints {
+        for (text, style) in [(" ", bar), (*k, key), (" ", bar), (*desc, bar), (" ", bar)] {
+            let room = end.saturating_sub(x) as usize;
+            if room == 0 {
+                return;
+            }
+            x = buf.set_stringn(x, y, text, room, style).0;
+        }
     }
 }
 
@@ -151,7 +186,7 @@ mod tests {
         let l = lines(&t);
         assert_eq!(l[0], "git commit  ");
         assert_eq!(l[1], "--amend     ");
-        assert!(l[3].starts_with(" Enter"));
+        assert!(l[3].starts_with(" EDIT "), "{l:?}");
     }
 
     #[test]
@@ -188,7 +223,8 @@ mod tests {
         let l = lines(&t);
         assert!(l[1].contains("src/app.rs"), "{l:?}");
         assert!(l[2].contains("src/main.rs"), "{l:?}");
-        assert!(l[5].starts_with(" ↑↓ select"));
+        assert!(l[5].starts_with(" FILE "), "{l:?}");
+        assert!(l[5].contains("select"), "{l:?}");
         assert_eq!(t.backend().buffer()[(5, 1)].bg, Color::Blue); // mục đầu đang chọn
     }
 
@@ -222,5 +258,34 @@ mod tests {
         assert_eq!(fg(11), Color::from_u32(0xC792EA)); // -m: flag
         assert_eq!(fg(14), Color::from_u32(0xECC48D)); // "x": string
         assert_eq!(fg(3), Color::Reset); // khoảng trắng: mặc định
+    }
+
+    #[test]
+    fn status_bar_shows_mode_hints_and_position() {
+        let app = App::new(
+            "ab\ncd".into(),
+            Box::new(NoClipboard),
+            Box::new(StaticIndex::default()),
+            Suggester::default(),
+            60,
+            4,
+        );
+        let t = draw(&app, 60, 4);
+        let bar = &lines(&t)[3];
+        assert!(bar.starts_with(" EDIT  <CR> submit  <S-CR> newline"), "{bar:?}");
+        assert!(bar.ends_with(" 2:3 "), "{bar:?}");
+        let buf = t.backend().buffer();
+        assert_eq!(buf[(1, 3)].bg, EDIT_MODE); // khối mode
+        assert_eq!(buf[(7, 3)].fg, EDIT_MODE); // phím `<CR>`
+        assert_eq!(buf[(59, 3)].bg, EDIT_MODE); // khối vị trí
+    }
+
+    #[test]
+    fn narrow_status_bar_keeps_mode_and_position() {
+        let app = App::new("x".into(), Box::new(NoClipboard), Box::new(StaticIndex::default()), Suggester::default(), 20, 4);
+        let t = draw(&app, 20, 4);
+        let bar = &lines(&t)[3];
+        assert!(bar.starts_with(" EDIT "), "{bar:?}");
+        assert!(bar.ends_with(" 1:2 "), "{bar:?}");
     }
 }

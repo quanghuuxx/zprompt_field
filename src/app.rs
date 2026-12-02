@@ -4,6 +4,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::clipboard::Clipboard;
 use crate::editor::buffer::Buffer;
 use crate::editor::history::{EditKind, History};
@@ -150,6 +152,14 @@ impl App {
 
     pub fn selection(&self) -> Range<usize> {
         self.buffer.selection()
+    }
+
+    /// Dòng và cột (đếm theo ký tự) của con trỏ, bắt đầu từ 1.
+    pub fn cursor_line_col(&self) -> (usize, usize) {
+        let before = &self.text()[..self.buffer.cursor()];
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        let line = before.matches('\n').count() + 1;
+        (line, before[line_start..].graphemes(true).count() + 1)
     }
 
     pub fn outcome(&self) -> Option<Outcome> {
@@ -843,5 +853,13 @@ mod tests {
         a.update(Action::Press { col: 15, row: 0, clicks: 1, extend: false });
         assert_eq!(a.selection(), 5..5);
         assert_eq!(a.text(), "git c");
+    }
+
+    #[test]
+    fn cursor_line_col_counts_characters_from_one() {
+        let (mut a, _) = app("ab\nxin chào");
+        assert_eq!(a.cursor_line_col(), (2, 9));
+        a.update(Action::DocStart { extend: false });
+        assert_eq!(a.cursor_line_col(), (1, 1));
     }
 }
