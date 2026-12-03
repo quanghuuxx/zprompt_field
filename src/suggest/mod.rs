@@ -17,6 +17,11 @@ impl Suggester {
         Self { commands }
     }
 
+    /// Danh sách lệnh, mới nhất trước, đã khử trùng lặp.
+    pub fn commands(&self) -> &[String] {
+        &self.commands
+    }
+
     /// Phần còn thiếu của lệnh mới nhất bắt đầu bằng `typed`.
     pub fn suggest(&self, typed: &str) -> Option<&str> {
         if typed.trim().is_empty() {
