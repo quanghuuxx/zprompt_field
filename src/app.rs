@@ -93,6 +93,17 @@ pub struct App {
     suggester: Suggester,
     /// Ghost text từ history, hiện sau con trỏ khi con trỏ ở cuối văn bản.
     ghost: Option<String>,
+    /// Trạng thái duyệt lịch sử lệnh bằng ↑/↓; `None` khi đang ở bản nháp.
+    recall: Option<Recall>,
+}
+
+/// Đang lật qua các lệnh cũ bằng ↑/↓.
+#[derive(Debug)]
+struct Recall {
+    /// Bản nháp người dùng đang gõ trước khi bắt đầu duyệt lịch sử.
+    draft: String,
+    /// Vị trí trong danh sách lệnh (1 = mới nhất); 0 nghĩa là bản nháp.
+    pos: usize,
 }
 
 /// Popup `@` đang mở.
@@ -140,6 +151,7 @@ impl App {
             dismissed_at: None,
             suggester,
             ghost: None,
+            recall: None,
         };
         app.refresh_ghost();
         app.ensure_cursor_visible();
@@ -371,8 +383,8 @@ impl App {
             Action::End { extend } => self.motion(|b| b.line_end(extend)),
             Action::DocStart { extend } => self.motion(|b| b.set_cursor(0, extend)),
             Action::DocEnd { extend } => self.motion(|b| b.set_cursor(usize::MAX, extend)),
-            Action::Up { extend } => self.vertical(-1, extend),
-            Action::Down { extend } => self.vertical(1, extend),
+            Action::Up { extend } => self.up(extend),
+            Action::Down { extend } => self.down(extend),
             Action::SelectAll => self.motion(Buffer::select_all),
             Action::Copy => self.copy(),
             Action::Cut => {
@@ -411,6 +423,7 @@ impl App {
         f(&mut self.buffer);
         if self.buffer.text() != before.text {
             self.history.record(before, kind);
+            self.recall = None; // sửa văn bản thì bắt đầu lại từ bản nháp mới
         }
     }
 
@@ -433,6 +446,71 @@ impl App {
             layout.offset_at(&display, target as usize, col)
         };
         self.motion(|b| b.set_cursor(off, extend));
+    }
+
+    /// ↑: ở dòng trên cùng thì gọi lệnh cũ hơn, nếu không thì lên một dòng.
+    fn up(&mut self, extend: bool) {
+        if !extend && !self.buffer.has_selection() && self.on_first_row() && self.history_prev() {
+            return;
+        }
+        self.vertical(-1, extend);
+    }
+
+    /// ↓: ở dòng cuối thì về lệnh mới hơn/bản nháp, nếu không thì xuống một dòng.
+    fn down(&mut self, extend: bool) {
+        if !extend && !self.buffer.has_selection() && self.on_last_row() && self.history_next() {
+            return;
+        }
+        self.vertical(1, extend);
+    }
+
+    fn on_first_row(&self) -> bool {
+        self.layout().position_of(&self.display(), self.buffer.cursor()).0 == 0
+    }
+
+    fn on_last_row(&self) -> bool {
+        let layout = self.layout();
+        layout.position_of(&self.display(), self.buffer.cursor()).0 + 1 >= layout.rows().len()
+    }
+
+    /// Lật tới lệnh cũ hơn; `false` nếu không có hoặc đã tới lệnh cũ nhất.
+    fn history_prev(&mut self) -> bool {
+        let len = self.suggester.commands().len();
+        let pos = self.recall.as_ref().map_or(0, |r| r.pos);
+        if pos >= len {
+            return false;
+        }
+        let cmd = self.suggester.commands()[pos].clone();
+        match &mut self.recall {
+            Some(r) => r.pos += 1,
+            None => self.recall = Some(Recall { draft: self.text().to_owned(), pos: 1 }),
+        }
+        self.show_recalled(&cmd);
+        true
+    }
+
+    /// Lật tới lệnh mới hơn, cuối cùng về bản nháp; `false` nếu đang ở bản nháp.
+    fn history_next(&mut self) -> bool {
+        let Some(pos) = self.recall.as_ref().map(|r| r.pos) else {
+            return false;
+        };
+        if pos <= 1 {
+            let draft = self.recall.take().unwrap().draft;
+            self.show_recalled(&draft);
+        } else {
+            let cmd = self.suggester.commands()[pos - 2].clone();
+            self.recall.as_mut().unwrap().pos = pos - 1;
+            self.show_recalled(&cmd);
+        }
+        true
+    }
+
+    /// Thay toàn bộ văn bản bằng lệnh được gọi lại, con trỏ về cuối.
+    fn show_recalled(&mut self, text: &str) {
+        self.buffer.select_all();
+        self.buffer.insert(text);
+        self.history.break_group();
+        self.preferred_col = None;
     }
 
     fn copy(&mut self) {
@@ -655,10 +733,64 @@ mod tests {
     }
 
     #[test]
-    fn up_on_first_row_goes_to_start() {
-        let (mut a, _) = app("abc");
+    fn up_on_first_row_without_history_goes_to_start() {
+        let clip = FakeClipboard::default();
+        let index = Box::new(StaticIndex::new(FILES));
+        let mut a = App::new("abc".into(), Box::new(clip), index, Suggester::default(), 20, 5);
         a.update(Action::Up { extend: false });
         assert_eq!(a.selection(), 0..0);
+    }
+
+    #[test]
+    fn up_recalls_previous_commands_oldest_last() {
+        // commands (mới nhất trước): ["git commit --amend", "git status"].
+        let (mut a, _) = app("");
+        a.update(Action::Up { extend: false });
+        assert_eq!(a.text(), "git commit --amend");
+        a.update(Action::Up { extend: false });
+        assert_eq!(a.text(), "git status");
+        a.update(Action::Up { extend: false }); // không còn lệnh cũ hơn → giữ nguyên
+        assert_eq!(a.text(), "git status");
+    }
+
+    #[test]
+    fn down_walks_back_to_the_draft() {
+        let (mut a, _) = app("my draft");
+        run(&mut a, [Action::Up { extend: false }, Action::Up { extend: false }]);
+        assert_eq!(a.text(), "git status");
+        a.update(Action::Down { extend: false });
+        assert_eq!(a.text(), "git commit --amend");
+        a.update(Action::Down { extend: false });
+        assert_eq!(a.text(), "my draft");
+    }
+
+    #[test]
+    fn editing_a_recalled_command_resets_history() {
+        let (mut a, _) = app("");
+        a.update(Action::Up { extend: false }); // "git commit --amend"
+        a.update(Action::Type('!')); // sửa → bản nháp mới, reset vị trí lịch sử
+        a.update(Action::Up { extend: false }); // lại từ bản nháp "git commit --amend!"
+        assert_eq!(a.text(), "git commit --amend");
+        a.update(Action::Down { extend: false });
+        assert_eq!(a.text(), "git commit --amend!");
+    }
+
+    #[test]
+    fn up_moves_between_lines_before_recalling() {
+        let (mut a, _) = app("line one\nline two");
+        a.update(Action::Up { extend: false }); // con trỏ ở dòng cuối → lên dòng trên
+        assert_eq!(a.text(), "line one\nline two");
+        assert_eq!(a.cursor_line_col().0, 1);
+        a.update(Action::Up { extend: false }); // giờ ở dòng đầu → recall
+        assert_eq!(a.text(), "git commit --amend");
+    }
+
+    #[test]
+    fn shift_up_extends_selection_without_recall() {
+        let (mut a, _) = app("abc");
+        a.update(Action::Up { extend: true });
+        assert_eq!(a.text(), "abc");
+        assert_eq!(a.selection(), 0..3);
     }
 
     #[test]

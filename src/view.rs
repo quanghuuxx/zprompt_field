@@ -11,8 +11,14 @@ use crate::editor::layout::{TAB_WIDTH, grapheme_width, str_width};
 use crate::syntax::{TokenKind, highlight};
 
 /// Gợi ý phím (phím, mô tả), viết rõ tên phím trong `<...>`.
-const HINTS: &[(&str, &str)] =
-    &[("<Enter>", "Submit"), ("<Shift-Enter>", "Newline"), ("<Esc>", "Cancel"), ("@", "Mention"), ("<Tab>", "Accept suggest")];
+const HINTS: &[(&str, &str)] = &[
+    ("<Enter>", "Submit"),
+    ("<Shift-Enter>", "Newline"),
+    ("<Esc>", "Cancel"),
+    ("@", "Mention"),
+    ("<Tab>", "Accept suggest"),
+    ("↑↓", "History"),
+];
 const HINTS_POPUP: &[(&str, &str)] = &[("↑↓", "Select"), ("<Enter>/<Tab>", "Insert"), ("<Esc>", "Close")];
 
 // Màu thanh trạng thái (Material Palenight, cùng tông với màu cú pháp).
