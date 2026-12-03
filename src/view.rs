@@ -12,7 +12,7 @@ use crate::syntax::{TokenKind, highlight};
 
 /// Gợi ý phím (phím, mô tả), viết rõ tên phím trong `<...>`.
 const HINTS: &[(&str, &str)] =
-    &[("<Enter>", "Submit"), ("<Shift-Enter>", "Newline"), ("<Esc>", "Cancel"), ("@", "Metion"), ("<Tab>", "Accept suggest")];
+    &[("<Enter>", "Submit"), ("<Shift-Enter>", "Newline"), ("<Esc>", "Cancel"), ("@", "Mention"), ("<Tab>", "Accept suggest")];
 const HINTS_POPUP: &[(&str, &str)] = &[("↑↓", "Select"), ("<Enter>/<Tab>", "Insert"), ("<Esc>", "Close")];
 
 // Màu thanh trạng thái (Material Palenight, cùng tông với màu cú pháp).
@@ -225,7 +225,7 @@ mod tests {
         assert!(l[1].contains("src/app.rs"), "{l:?}");
         assert!(l[2].contains("src/main.rs"), "{l:?}");
         assert!(l[5].starts_with(" FILE "), "{l:?}");
-        assert!(l[5].contains("select"), "{l:?}");
+        assert!(l[5].contains("Select"), "{l:?}");
         assert_eq!(t.backend().buffer()[(5, 1)].bg, Color::Blue); // mục đầu đang chọn
     }
 
@@ -273,7 +273,7 @@ mod tests {
         );
         let t = draw(&app, 60, 4);
         let bar = &lines(&t)[3];
-        assert!(bar.starts_with(" EDIT  <Enter> submit  <Shift-Enter> newline"), "{bar:?}");
+        assert!(bar.starts_with(" EDIT  <Enter> Submit  <Shift-Enter> Newline"), "{bar:?}");
         assert!(bar.ends_with(" 2:3 "), "{bar:?}");
         let buf = t.backend().buffer();
         assert_eq!(buf[(1, 3)].bg, EDIT_MODE); // khối mode
@@ -286,7 +286,7 @@ mod tests {
         let app = App::new("x".into(), Box::new(NoClipboard), Box::new(StaticIndex::default()), Suggester::default(), 80, 4);
         let t = draw(&app, 80, 4);
         let bar = &lines(&t)[3];
-        assert!(bar.contains("@ file"), "{bar:?}");
+        assert!(bar.contains("@ Mention"), "{bar:?}");
         assert!(!bar.contains("<Tab>"), "{bar:?}"); // không vừa 80 cột → bỏ cả gợi ý
         assert!(bar.ends_with(" 1:2 "), "{bar:?}");
     }
